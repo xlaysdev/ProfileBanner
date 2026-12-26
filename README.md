@@ -8,7 +8,7 @@ Turns one image into a three-post profile banner. Everything runs in your browse
 
 1. Choose an image.
 2. Drag to move it; pinch, scroll or use the slider to zoom.
-3. Pick the post size: 3:4 (1080×1440) or 9:16 (1080×1920). With 9:16, the banner sits in the middle 3:4 and the rest is black.
+3. Pick the shape (3:4 or 9:16) and quality: Ultra HD (2160 wide, default) or HD (1080 wide). For full sharpness at Ultra HD and no zoom, use an image of at least 6480×2880. With 9:16, the banner sits in the middle 3:4 and the rest is black.
 4. Save the three tiles with the share button, the ZIP or the single buttons.
 
 ## Posting order

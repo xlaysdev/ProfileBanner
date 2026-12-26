@@ -27,19 +27,23 @@
 <input type="file" id="file" accept="image/*">
 <p id="status" role="status"></p>
 
-<canvas id="editor" width="1620" height="720" aria-label="Banner crop. Drag to move, pinch or scroll to zoom."></canvas>
+<canvas id="editor" width="2160" height="960" aria-label="Banner crop. Drag to move, pinch or scroll to zoom."></canvas>
 <fieldset>
   <label for="zoom">Zoom</label>
   <input type="range" id="zoom" min="1" max="5" step="0.01" value="1">
-  <label><input type="radio" name="format" value="3x4" checked> 3:4 (1080×1440)</label>
-  <label><input type="radio" name="format" value="9x16"> 9:16 (1080×1920)</label>
+  <label><input type="radio" name="format" value="3x4" checked> 3:4</label>
+  <label><input type="radio" name="format" value="9x16"> 9:16</label>
+  <label>Quality <select id="quality">
+    <option value="2" selected>Ultra HD (2160 wide)</option>
+    <option value="1">HD (1080 wide)</option>
+  </select></label>
 </fieldset>
 
 <h2>How it looks on the profile</h2>
 <div id="grid">
-  <figure><canvas width="360" height="480"></canvas><figcaption>Post 3rd (left)</figcaption></figure>
-  <figure><canvas width="360" height="480"></canvas><figcaption>Post 2nd (middle)</figcaption></figure>
-  <figure><canvas width="360" height="480"></canvas><figcaption>Post 1st (right)</figcaption></figure>
+  <figure><canvas width="720" height="960"></canvas><figcaption>Post 3rd (left)</figcaption></figure>
+  <figure><canvas width="720" height="960"></canvas><figcaption>Post 2nd (middle)</figcaption></figure>
+  <figure><canvas width="720" height="960"></canvas><figcaption>Post 1st (right)</figcaption></figure>
 </div>
 
 <h2>Save</h2>
@@ -116,6 +120,7 @@ const isFull = () => document.querySelector("input[name=format]:checked").value 
 // Draws the banner so that banner x = originX lands on canvas x = 0.
 function drawBanner(ctx, originX, offsetY, k) {
   const l = current();
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(image, (l.x - originX) * k, l.y * k + offsetY,
                 image.naturalWidth * l.scale * k, image.naturalHeight * l.scale * k);
 }
@@ -131,6 +136,10 @@ function render() {
   ctx.fillStyle = "#fff";
   for (const i of [1, 2]) ctx.fillRect(i * TILE_W * k - 2, 0, 4, editor.height);
 
+  const upscale = l.scale * +$("quality").value;
+  $("status").textContent = upscale > 1.01
+    ? `Image is enlarged ${upscale.toFixed(1)}× and may look soft. Use a larger image or zoom out.` : "";
+
   previews.forEach((canvas, column) => {
     const c = canvas.getContext("2d");
     c.clearRect(0, 0, canvas.width, canvas.height);
@@ -140,17 +149,19 @@ function render() {
 
 function makeTile(column) {
   const canvas = document.createElement("canvas");
-  canvas.width = TILE_W;
-  canvas.height = isFull() ? FULL_H : TILE_H;
+  const q = +$("quality").value;
+  const height = isFull() ? FULL_H : TILE_H;
+  canvas.width = TILE_W * q;
+  canvas.height = height * q;
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const top = (canvas.height - TILE_H) / 2; // the grid shows the middle 3:4 of a 9:16 post
+  ctx.scale(q, q);
+  const top = (height - TILE_H) / 2; // the grid shows the middle 3:4 of a 9:16 post
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, top, TILE_W, TILE_H);
   ctx.clip();
-  ctx.imageSmoothingQuality = "high";
   drawBanner(ctx, column * TILE_W, top, 1);
   ctx.restore();
   return canvas;
@@ -158,7 +169,7 @@ function makeTile(column) {
 
 // Synchronous on purpose: navigator.share must run inside the click's user activation.
 function tileBytes(column) {
-  const binary = atob(makeTile(column).toDataURL("image/jpeg", 0.95).split(",")[1]);
+  const binary = atob(makeTile(column).toDataURL("image/jpeg", 1).split(",")[1]);
   return Uint8Array.from(binary, ch => ch.charCodeAt(0));
 }
 
@@ -183,8 +194,6 @@ $("file").addEventListener("change", e => {
     center = { x: next.naturalWidth / 2, y: next.naturalHeight / 2 };
     zoomInput.value = 1;
     document.querySelectorAll("button").forEach(b => b.disabled = false);
-    $("status").textContent = next.naturalWidth < BANNER_W || next.naturalHeight < TILE_H
-      ? `Image is ${next.naturalWidth}×${next.naturalHeight}; it will be upscaled and may look soft.` : "";
     render();
   };
   next.onerror = () => {
@@ -195,6 +204,7 @@ $("file").addEventListener("change", e => {
 });
 
 zoomInput.addEventListener("input", render);
+$("quality").addEventListener("change", render);
 
 const pointers = new Map();
 const spread = () => {
