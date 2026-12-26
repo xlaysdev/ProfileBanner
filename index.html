@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Profile Banner Splitter</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0 auto; padding:16px; max-width:760px; background:#111; color:#eee; font:15px/1.45 system-ui,sans-serif; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2 { font-size:16px; margin:22px 0 8px; }
+  fieldset { border:0; margin:12px 0; padding:0; display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; }
+  input[type=range] { flex:1; min-width:160px; }
+  button { background:#fe2c55; color:#fff; border:0; border-radius:8px; padding:10px 14px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; }
+  #editor { width:100%; aspect-ratio:9/4; background:#222; border-radius:8px; touch-action:none; cursor:grab; display:block; }
+  #grid { display:grid; grid-template-columns:repeat(3,1fr); gap:2px; }
+  #grid figure { margin:0; position:relative; }
+  #grid canvas { width:100%; aspect-ratio:3/4; background:#222; display:block; }
+  #grid figcaption { position:absolute; left:4px; bottom:4px; background:#000a; padding:2px 6px; border-radius:4px; font-size:12px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  #status { color:#ffb4b4; min-height:1.4em; }
+</style>
+</head>
+<body>
+<h1>Profile Banner Splitter</h1>
+<input type="file" id="file" accept="image/*">
+<p id="status" role="status"></p>
+
+<canvas id="editor" width="1620" height="720" aria-label="Banner crop. Drag to move, pinch or scroll to zoom."></canvas>
+<fieldset>
+  <label for="zoom">Zoom</label>
+  <input type="range" id="zoom" min="1" max="5" step="0.01" value="1">
+  <label><input type="radio" name="format" value="3x4" checked> 3:4 (1080×1440)</label>
+  <label><input type="radio" name="format" value="9x16"> 9:16 (1080×1920)</label>
+</fieldset>
+
+<h2>How it looks on the profile</h2>
+<div id="grid">
+  <figure><canvas width="360" height="480"></canvas><figcaption>Post 3rd (left)</figcaption></figure>
+  <figure><canvas width="360" height="480"></canvas><figcaption>Post 2nd (middle)</figcaption></figure>
+  <figure><canvas width="360" height="480"></canvas><figcaption>Post 1st (right)</figcaption></figure>
+</div>
+
+<h2>Save</h2>
+<p>Upload in number order: <b>1 = right, 2 = middle, 3 = left</b>. The newest post appears first in the grid.
+For a repost banner, the three posts come from a second account; repost them in the same order.</p>
+<div class="row">
+  <button id="share" disabled hidden>Share / save to phone</button>
+  <button id="zip" disabled>Download all (ZIP)</button>
+</div>
+<div class="row">
+  <button class="one" data-column="2" disabled>1 · Right</button>
+  <button class="one" data-column="1" disabled>2 · Middle</button>
+  <button class="one" data-column="0" disabled>3 · Left</button>
+</div>
+
+<script>
+"use strict";
+const TILE_W = 1080, TILE_H = 1440, BANNER_W = TILE_W * 3, FULL_H = 1920;
+const POST_ORDER = [{column:2, name:"1_right.jpg"}, {column:1, name:"2_middle.jpg"}, {column:0, name:"3_left.jpg"}];
+
+// Pure geometry, in banner pixels. centerX/centerY are the source point shown at the banner centre.
+function layout(imgW, imgH, zoom, centerX, centerY) {
+  const scale = Math.max(BANNER_W / imgW, TILE_H / imgH) * zoom;
+  const halfW = BANNER_W / scale / 2, halfH = TILE_H / scale / 2;
+  const cx = Math.min(Math.max(centerX, halfW), imgW - halfW);
+  const cy = Math.min(Math.max(centerY, halfH), imgH - halfH);
+  return { scale, cx, cy, x: BANNER_W / 2 - cx * scale, y: TILE_H / 2 - cy * scale };
+}
+
+function crc32(bytes) {
+  let c = ~0;
+  for (const b of bytes) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+
+// Uncompressed ZIP; JPEG data would not shrink anyway.
+function makeZip(entries) {
+  const parts = [], central = [];
+  let offset = 0, centralSize = 0;
+  const record = fields => {
+    const out = new Uint8Array(fields.reduce((n, f) => n + f[0], 0)), view = new DataView(out.buffer);
+    let p = 0;
+    for (const [size, value] of fields) {
+      size === 2 ? view.setUint16(p, value, true) : view.setUint32(p, value, true);
+      p += size;
+    }
+    return out;
+  };
+  const DOS_DATE = 0x0021; // 1980-01-01
+  for (const { name, data } of entries) {
+    const nameBytes = new TextEncoder().encode(name), crc = crc32(data), n = data.length;
+    const local = record([[4,0x04034b50],[2,20],[2,0],[2,0],[2,0],[2,DOS_DATE],[4,crc],[4,n],[4,n],[2,nameBytes.length],[2,0]]);
+    const dir = record([[4,0x02014b50],[2,20],[2,20],[2,0],[2,0],[2,0],[2,DOS_DATE],[4,crc],[4,n],[4,n],[2,nameBytes.length],[2,0],[2,0],[2,0],[2,0],[4,0],[4,offset]]);
+    parts.push(local, nameBytes, data);
+    central.push(dir, nameBytes);
+    offset += local.length + nameBytes.length + n;
+    centralSize += dir.length + nameBytes.length;
+  }
+  const end = record([[4,0x06054b50],[2,0],[2,0],[2,entries.length],[2,entries.length],[4,centralSize],[4,offset],[2,0]]);
+  return new Blob([...parts, ...central, end], { type: "application/zip" });
+}
+
+const $ = id => document.getElementById(id);
+const editor = $("editor"), zoomInput = $("zoom");
+const previews = [...document.querySelectorAll("#grid canvas")];
+let image = null, center = { x: 0, y: 0 }, loadId = 0;
+
+const current = () => layout(image.naturalWidth, image.naturalHeight, +zoomInput.value, center.x, center.y);
+const isFull = () => document.querySelector("input[name=format]:checked").value === "9x16";
+
+// Draws the banner so that banner x = originX lands on canvas x = 0.
+function drawBanner(ctx, originX, offsetY, k) {
+  const l = current();
+  ctx.drawImage(image, (l.x - originX) * k, l.y * k + offsetY,
+                image.naturalWidth * l.scale * k, image.naturalHeight * l.scale * k);
+}
+
+function render() {
+  if (!image) return;
+  const l = current();
+  center = { x: l.cx, y: l.cy };
+
+  const ctx = editor.getContext("2d"), k = editor.width / BANNER_W;
+  ctx.clearRect(0, 0, editor.width, editor.height);
+  drawBanner(ctx, 0, 0, k);
+  ctx.fillStyle = "#fff";
+  for (const i of [1, 2]) ctx.fillRect(i * TILE_W * k - 2, 0, 4, editor.height);
+
+  previews.forEach((canvas, column) => {
+    const c = canvas.getContext("2d");
+    c.clearRect(0, 0, canvas.width, canvas.height);
+    drawBanner(c, column * TILE_W, 0, canvas.width / TILE_W);
+  });
+}
+
+function makeTile(column) {
+  const canvas = document.createElement("canvas");
+  canvas.width = TILE_W;
+  canvas.height = isFull() ? FULL_H : TILE_H;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const top = (canvas.height - TILE_H) / 2; // the grid shows the middle 3:4 of a 9:16 post
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, top, TILE_W, TILE_H);
+  ctx.clip();
+  ctx.imageSmoothingQuality = "high";
+  drawBanner(ctx, column * TILE_W, top, 1);
+  ctx.restore();
+  return canvas;
+}
+
+// Synchronous on purpose: navigator.share must run inside the click's user activation.
+function tileBytes(column) {
+  const binary = atob(makeTile(column).toDataURL("image/jpeg", 0.95).split(",")[1]);
+  return Uint8Array.from(binary, ch => ch.charCodeAt(0));
+}
+
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+$("file").addEventListener("change", e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const id = ++loadId, url = URL.createObjectURL(file), next = new Image();
+  next.onload = () => {
+    URL.revokeObjectURL(url);
+    if (id !== loadId) return;
+    image = next;
+    center = { x: next.naturalWidth / 2, y: next.naturalHeight / 2 };
+    zoomInput.value = 1;
+    document.querySelectorAll("button").forEach(b => b.disabled = false);
+    $("status").textContent = next.naturalWidth < BANNER_W || next.naturalHeight < TILE_H
+      ? `Image is ${next.naturalWidth}×${next.naturalHeight}; it will be upscaled and may look soft.` : "";
+    render();
+  };
+  next.onerror = () => {
+    URL.revokeObjectURL(url);
+    if (id === loadId) $("status").textContent = "This browser cannot read that image. Try JPEG or PNG.";
+  };
+  next.src = url;
+});
+
+zoomInput.addEventListener("input", render);
+
+const pointers = new Map();
+const spread = () => {
+  const [a, b] = [...pointers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+};
+editor.addEventListener("pointerdown", e => {
+  editor.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+});
+editor.addEventListener("pointermove", e => {
+  const last = pointers.get(e.pointerId);
+  if (!last || !image) return;
+  const before = pointers.size === 2 ? spread() : 0;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    if (before > 0) zoomInput.value = +zoomInput.value * spread() / before;
+  } else if (pointers.size === 1) {
+    const toSource = BANNER_W / editor.getBoundingClientRect().width / current().scale;
+    center.x -= (e.clientX - last.x) * toSource;
+    center.y -= (e.clientY - last.y) * toSource;
+  }
+  render();
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+  editor.addEventListener(type, e => pointers.delete(e.pointerId));
+editor.addEventListener("wheel", e => {
+  if (!image) return;
+  e.preventDefault();
+  zoomInput.value = +zoomInput.value * Math.exp(-e.deltaY * 0.0015);
+  render();
+}, { passive: false });
+
+$("zip").addEventListener("click", () =>
+  download(makeZip(POST_ORDER.map(t => ({ name: t.name, data: tileBytes(t.column) }))), "banner.zip"));
+
+for (const button of document.querySelectorAll(".one"))
+  button.addEventListener("click", () => {
+    const tile = POST_ORDER.find(t => t.column === +button.dataset.column);
+    download(new Blob([tileBytes(tile.column)], { type: "image/jpeg" }), tile.name);
+  });
+
+const probe = new File([""], "probe.jpg", { type: "image/jpeg" });
+if (navigator.canShare && navigator.canShare({ files: [probe] })) {
+  $("share").hidden = false;
+  $("share").addEventListener("click", () => {
+    const files = POST_ORDER.map(t => new File([tileBytes(t.column)], t.name, { type: "image/jpeg" }));
+    navigator.share({ files }).catch(err => {
+      if (err.name !== "AbortError") $("status").textContent = "Sharing failed; use the download buttons.";
+    });
+  });
+}
+</script>
+</body>
+</html>
